@@ -500,6 +500,84 @@ def test_adaptive_and_manual_results_are_recorded_through_existing_profile():
     assert usage.puzzle_stats(puzzle.id)["attempts"] == 1
 
 
+
+def test_completed_after_an_incorrect_try_is_solved_but_not_first_try():
+    puzzle = _puzzle("lichess_2gvas")
+    store = BrilliantTaskStore()
+    task = store.issue(puzzle, "adaptive", "advanced", {})
+    board = chess.Board(task.current_fen)
+    expected = puzzle.steps[0]["uci"]
+    wrong = next(move for move in board.legal_moves
+                 if move.uci() != expected
+                 and move.uci() not in puzzle.steps[0]["accepted"]
+                 and move.uci() not in puzzle.steps[0]["good"])
+    _play(task, move=wrong.uci(), store=store)
+    response = _play(task, store=store)
+    while not response["done"]:
+        response = _play(task, store=store)
+
+    result = response["result"]
+    assert result["solved"] is True
+    assert result["first_try"] is False
+    assert result["success"] is True
+    event = get_store().get("local").exercise_log[-1]
+    assert event["solved"] is True and event["first_try"] is False
+    assert get_usage().puzzle_stats(puzzle.id)["success_rate"] == 1.0
+    assert event["brilliant_finder"]["success_score"] == 0.0
+
+
+def test_completed_finder_result_retries_partial_persistence_without_double_counting():
+    puzzle = _puzzle("lichess_0arm5")
+    store = BrilliantTaskStore()
+    task = store.issue(puzzle, "adaptive", "advanced", {})
+    target_profile = get_store()
+    target_usage = get_usage()
+
+    class FlakyProfileStore:
+        failed = False
+
+        def update(self, *args, **kwargs):
+            if not self.failed:
+                self.failed = True
+                raise OSError("simulated learner-store failure")
+            return target_profile.update(*args, **kwargs)
+
+    class FlakyUsage:
+        failed = False
+
+        def record_resolved(self, *args, **kwargs):
+            if not self.failed:
+                self.failed = True
+                raise OSError("simulated usage-store failure")
+            return target_usage.record_resolved(*args, **kwargs)
+
+    flaky_profile = FlakyProfileStore()
+    flaky_usage = FlakyUsage()
+    engine = FinderEngine()
+    response = None
+    final_before_fen = None
+    for index, step in enumerate(puzzle.steps):
+        if index == len(puzzle.steps) - 1:
+            final_before_fen = task.current_fen
+        response = process_task_move(task.task_id, index, step["uci"], before_fen=task.current_fen,
+                                     knowledge=get_knowledge(), profile_store=flaky_profile,
+                                     usage=flaky_usage, engine=engine, store=store)
+    assert response["done"] is True
+    assert response["result"]["recorded"] is False
+    assert task.result_recorded is False
+
+    replay = process_task_move(task.task_id, len(puzzle.steps) - 1, puzzle.steps[-1]["uci"],
+                               before_fen=final_before_fen, knowledge=get_knowledge(),
+                               profile_store=flaky_profile, usage=flaky_usage,
+                               engine=engine, store=store)
+    assert replay["result"]["recorded"] is True
+    assert task.result_recorded is True
+    assert target_usage.puzzle_stats(puzzle.id)["attempts"] == 1
+    events = [item for item in target_profile.get("local").exercise_log
+              if item.get("event_id") == f"brilliant-finder:{task.task_id}"]
+    assert len(events) == 1
+
+
 def test_api_preferences_moves_replies_and_manual_band_are_integrated(client):
     set_engine(FinderEngine())
     profile = client.get("/api/puzzles/brilliant/profile")

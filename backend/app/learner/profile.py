@@ -44,6 +44,7 @@ MIN_FOR_WEAK = 3
 REVIEW_AFTER = {"mastered": 21, "practicing": 5, "learned": 3, "weak": 2}  # days
 MAX_RECENT_TOPICS = 20
 MAX_LOG = 200               # exercise_log entries kept (oldest dropped)
+MAX_RECORDED_EVENT_IDS = 4096  # idempotency keys retained beyond the short exercise log
 EXPLANATION_STYLES = ("brief", "balanced", "detailed")
 GOALS = ("tactics", "openings", "endgames", "checkmates", "stop_blundering", "calculation", "strategy",
          "rating")
@@ -126,6 +127,7 @@ class LearnerProfile:
     completed_lessons: list[str] = field(default_factory=list)
     preferences: dict = field(default_factory=lambda: {"explanation": "balanced"})
     exercise_log: list[dict] = field(default_factory=list)
+    recorded_event_ids: list[str] = field(default_factory=list)  # retry-safe resolved-result writes
     training: dict = field(default_factory=dict)     # assessment.record: Training segments' evidence
     # Decision Puzzles are a feature area inside this same learner profile / LearnerStore.
     # The nested document persists the decision-specific ability estimate, exposures, and evidence.
@@ -236,6 +238,10 @@ class LearnerProfile:
         `score_override` and `rating_k_factor` are opt-in controls for evidence types such as
         Decision Puzzles that have a calibrated partial score and must move skill estimates
         more gradually. Ordinary puzzle/lesson calls retain the historical scoring unchanged."""
+        ctx = context or {}
+        event_id = ctx.get("event_id")
+        if isinstance(event_id, str) and event_id and event_id in self.recorded_event_ids:
+            return {"duplicate": True, "event_id": event_id}
         st = self.concept(concept)
         before = self.concept_rating(concept)
         if score_override is None:
@@ -281,7 +287,6 @@ class LearnerProfile:
         self.stats["hints_used"] += max(0, hints)
         self.stats["reveals"] += int(revealed)
         self._topic(concept)
-        ctx = context or {}
         entry = {"at": _iso(), "source": ctx.get("source", "lesson"), "lesson_id": ctx.get("lesson_id"),
                  "session_id": ctx.get("session_id"), "exercise_id": ctx.get("exercise_id"),
                  "concept": concept, "difficulty": int(puzzle_rating),
@@ -296,6 +301,9 @@ class LearnerProfile:
         brilliant_finder = ctx.get("brilliant_finder")
         if isinstance(brilliant_finder, dict):
             entry["brilliant_finder"] = brilliant_finder
+        if isinstance(event_id, str) and event_id:
+            entry["event_id"] = event_id
+            self.recorded_event_ids = (self.recorded_event_ids + [event_id])[-MAX_RECORDED_EVENT_IDS:]
         self._log(entry)
         self.touch()
         return {"concept": concept, "score": score, "rating_before": before, "rating_after": st.rating}

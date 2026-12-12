@@ -198,15 +198,16 @@ The app never makes you wait for the language model to see a result:
 
 ## Status
 
-**Phase 1 — MVP: core loop complete.** ✅ chess system, engine integration + position-aware move classification, teacher layer (Qwen + facts-only fallback), lesson schema/loader, Italian Game lesson 1, session API, web UI (board + demonstrations + exercises + hints + chat), test suite.
+**Core learning loop:** ✅ interactive lessons, verified board positions, Python-chess move validation, Stockfish move classification, optional Qwen explanations, and offline fallbacks.
 
-**Learning plans:** ✅ "I want to learn ___" planner (catalog + optional Qwen organization), verified topic catalog with Stockfish audit, generated lessons, persistent plans. Streaming AI text + instant move verdicts + speed diagnostics. Themed puzzle lessons (40+ tactics, mating patterns and endgames). Verified Knowledge Library (268 examples) wired into plans, lessons, chat and the AI teacher. Test suite: **653 passing** (+ `scripts/ui_e2e.mjs` UI smoke test).
+**Learning and review:** ✅ topic-based learning plans, the verified Knowledge Library, personalized puzzle sets, Chess.com game import and analysis, recurring-weakness review, and learner-profile adaptation.
 
-**Game analysis:** ✅ Chess.com PGN import, Stockfish game analysis with verified motifs, game history analysis across your last N games (tiered, scored patterns), interactive review, and personalized training plans ([docs/GAME_ANALYSIS.md](docs/GAME_ANALYSIS.md)). Chess.com games are fetched by username. Plans contain only what you asked for, in stages. Personalized, Stockfish-verified puzzles for your recurring weaknesses, and a fallback that never leaves a lesson request empty. Test suite: **1034 passing** (+ 34 frontend). The original proposal is in [docs/PERSONALIZATION.md](docs/PERSONALIZATION.md).
+**Practice modes:** ✅ regular Puzzles, bot Training, Decision Puzzles, and guided Brilliant Finder. Decision Puzzles keep the Stockfish Yes/No verdict separate from optional evidence-constrained explanation grading. Brilliant Finder requires the learner to play the verified combination and only automates stored, validated replies. Both write learning evidence to the existing local learner profile.
 
-**Understanding requests + custom plans:** ✅ Ambiguous requests ("knight and bishop endgames", "the Philidor", "the Sicilian as White", …) get a short question with genuinely different choices plus "Something else"; answers are remembered, and clear requests are never questioned. When the library has no ready-made plan, a custom plan is built from verified content (new positions are generated and checked by Stockfish when needed), validated for legality, engine correctness, teaching order, topic consistency, personalization and duplication, and only then shown; verified plans are stored with provenance (shared, or kept with the learner when personalized). See [docs/INTENT_AND_CUSTOM_PLANS.md](docs/INTENT_AND_CUSTOM_PLANS.md). Test suite: **1161 passing** (+ 38 frontend, 88 UI e2e checks).
+**Navigation:** ✅ Learn, Practice, and Review are the primary destinations; puzzle modes remain nested under Practice.
 
-**Personal coach:** ✅ Optional onboarding (rating or experience; Chess.com username optional, with one-click analysis of your recent games), a learner profile that updates from every puzzle, lesson and analyzed game, lessons whose difficulty, length and order follow you, in-lesson adaptation (harder / easier / prerequisite / calculation), explanation length by importance, and natural read-aloud with real voices and text fallback ([docs/PERSONALIZATION.md](docs/PERSONALIZATION.md) §7, [docs/TTS.md](docs/TTS.md)). Test suite: **1327 passing** (+ 56 frontend, 102 UI e2e checks).
+**Validation status:** the latest recorded feature-branch validation is documented in [docs/CHESSAI_PROJECT_CONTEXT.md](docs/CHESSAI_PROJECT_CONTEXT.md). Those figures are historical results, not a fresh test run.
+
 
 The proven MVP loop:
 

@@ -377,8 +377,11 @@ def record_decision_result(profile, *, identity: str, source_id: str, concept: s
                            recognized_fact_ids: list[str], missing_fact_ids: list[str],
                            misconception_fact_ids: list[str], selection_target: int | None = None,
                            selection_reason: str = "broad_practice", knowledge=None,
-                           assessment_reason: str | None = None) -> dict:
+                           assessment_reason: str | None = None,
+                           event_id: str | None = None) -> dict:
     """Persist exposure, objective choice, separate reasoning status, and calibrated evidence."""
+    if event_id and event_id in getattr(profile, "recorded_event_ids", []):
+        return {"duplicate": True, "event_id": event_id}
     data = ensure_decision_profile(profile)
     entry = next((item for item in reversed(data["history"])
                   if isinstance(item, dict) and item.get("identity") == identity), None)
@@ -415,7 +418,7 @@ def record_decision_result(profile, *, identity: str, source_id: str, concept: s
         concept, int(difficulty), solved=score >= 0.75, first_try=score >= 0.99,
         hints=0, revealed=False, learner_moves=1,
         context={"source": "decision_puzzle", "exercise_id": f"decision:{identity[:24]}",
-                 "decision": decision_meta},
+                 "event_id": event_id, "decision": decision_meta},
         score_override=score, rating_k_factor=16.0, update_overall_skill=False,
     )
     result = {

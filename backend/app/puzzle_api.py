@@ -290,11 +290,16 @@ def move_brilliant_finder_position(task_id: str, body: BrilliantMoveRequest) -> 
 
 @router.get("/brilliant/{task_id}/state")
 def brilliant_finder_state(task_id: str) -> dict:
-    """Return the active authoritative turn without exposing a pending solution line."""
-    from .puzzles.brilliant import BrilliantFinderError, get_brilliant_task_store
+    """Return the authoritative turn and retry incomplete terminal progress writes."""
+    from .knowledge.usage import get_usage
+    from .learner import get_store
+    from .puzzles.brilliant import BrilliantFinderError, get_brilliant_task_store, retry_task_recording
 
     try:
-        task = get_brilliant_task_store().get(task_id)
+        task_store = get_brilliant_task_store()
+        task = task_store.get(task_id)
+        if task.status == "complete" and task.result is not None:
+            retry_task_recording(task_id, profile_store=get_store(), usage=get_usage(), store=task_store)
         return {"task_id": task.task_id, "id": task.puzzle.id, "status": task.status,
                 "current_fen": task.current_fen, "step_index": task.step_index,
                 "played": [{"role": item["role"], "uci": item["uci"], "san": item["san"],

@@ -192,6 +192,16 @@ class BrilliantTaskStore:
                 task.inflight_key = None
                 task.status = "complete"
 
+    def update_result(self, task: BrilliantTask, result: dict) -> None:
+        """Refresh the terminal result after a retryable progress write."""
+        with self._lock:
+            if self._tasks.get(task.task_id) is not task:
+                return
+            task.result = copy.deepcopy(result)
+            for response in task.move_results.values():
+                if response.get("done"):
+                    response["result"] = copy.deepcopy(result)
+
 
 _task_store: BrilliantTaskStore | None = None
 _task_store_lock = threading.Lock()
@@ -877,7 +887,9 @@ def _finder_context(task: BrilliantTask, result: dict, *, scored: bool) -> dict:
         "engine_verdict": analysis.get("verdict") if analysis.get("analysis_status") == "complete" else None,
         "analysis_status": analysis.get("analysis_status", "not_run"),
         "scored": scored,
-        "success_score": (1.0 if result.get("solved") else 0.0) if scored else None,
+        # Adaptive success measures a clean first-try finish, while solved separately
+        # records whether the full verified line was eventually completed.
+        "success_score": (1.0 if result.get("solved") and task.mistakes == 0 else 0.0) if scored else None,
         "sacrifice": analysis.get("sacrifice"),
         "tactical": analysis.get("tactical"),
         "selected_move": task.sacrifice_uci,
@@ -984,43 +996,71 @@ def _record_guided_result(task: BrilliantTask, result: dict, *, profile_store, u
                           solved: bool, revealed: bool) -> dict:
     if task.result_recorded:
         return result
-    first_try = bool(solved and not task.mistakes and not revealed)
-    scored = True  # the stored line, not optional runtime wording, establishes puzzle completion
+    # Solved means the verified line was completed. First-try remains a stricter
+    # independent signal used for learner scoring and Adaptive difficulty.
+    solved = bool(solved and not revealed)
+    first_try = bool(solved and not task.mistakes)
+    scored = True  # the stored line, not optional runtime wording, establishes completion
     metadata = _finder_context(task, result, scored=scored)
-    try:
-        usage.record_resolved(task.puzzle.id, solved, first_try, hints=0,
-                              revealed=revealed, concept=task.puzzle.concept)
-        result["usage_recorded"] = True
-    except (OSError, AttributeError):
-        log.exception("Brilliant Finder result could not be written to shared puzzle usage")
-        result["usage_recorded"] = False
-    try:
-        changed = profile_store.update("local", lambda profile: profile.record_attempt(
-            task.puzzle.concept,
-            task.puzzle.rating,
-            solved=solved,
-            first_try=first_try,
-            hints=0,
-            revealed=revealed,
-            learner_moves=max(1, task.puzzle.meaningful_moves),
-            context={"source": "brilliant_finder", "exercise_id": task.puzzle.id,
-                     "brilliant_finder": metadata},
-        ))
-        result["learning"] = changed
-        result["recorded"] = True
-    except Exception:
-        log.exception("Brilliant Finder learner result could not be saved")
-        result["recorded"] = False
-    result["success"] = bool(solved and not revealed)
-    result["solved"] = bool(solved and not revealed)
+    event_id = f"brilliant-finder:{task.task_id}"
+
+    usage_recorded = bool(result.get("usage_recorded"))
+    if not usage_recorded:
+        try:
+            usage.record_resolved(task.puzzle.id, solved, first_try, hints=0,
+                                  revealed=revealed, concept=task.puzzle.concept, event_id=event_id)
+            usage_recorded = True
+        except Exception:
+            log.exception("Brilliant Finder result could not be written to shared puzzle usage")
+    result["usage_recorded"] = usage_recorded
+
+    learning_recorded = bool(result.get("learning_recorded"))
+    if not learning_recorded:
+        try:
+            changed = profile_store.update("local", lambda profile: profile.record_attempt(
+                task.puzzle.concept,
+                task.puzzle.rating,
+                solved=solved,
+                first_try=first_try,
+                hints=0,
+                revealed=revealed,
+                learner_moves=max(1, task.puzzle.meaningful_moves),
+                context={"source": "brilliant_finder", "exercise_id": task.puzzle.id,
+                         "event_id": event_id, "brilliant_finder": metadata},
+            ))
+            result["learning"] = changed
+            learning_recorded = True
+        except Exception:
+            log.exception("Brilliant Finder learner result could not be saved")
+    result["learning_recorded"] = learning_recorded
+    result["recorded"] = bool(usage_recorded and learning_recorded)
+    result["persistence_complete"] = result["recorded"]
+    result["success"] = bool(solved)
+    result["solved"] = bool(solved)
     result["first_try"] = first_try
     result["difficulty"] = {
         "preference": task.preference,
         "label": LEVEL_LABELS[task.preference],
         "complexity_band": task.complexity_band,
     }
-    task.result_recorded = True
+    if not result["recorded"]:
+        result["recording_note"] = "The result is complete, but progress could not be fully saved yet. Reopen this position to retry recording."
+    task.result_recorded = bool(result["recorded"])
     return result
+
+
+def retry_task_recording(task_id: str, *, profile_store, usage,
+                         store: BrilliantTaskStore | None = None) -> dict | None:
+    """Retry only the missing idempotent progress writes for a completed Finder task."""
+    task_store = store or get_brilliant_task_store()
+    task = task_store.get(task_id)
+    if task.status != "complete" or task.result is None:
+        return None
+    result = _record_guided_result(task, task.result, profile_store=profile_store, usage=usage,
+                                   solved=bool(task.result.get("solved")),
+                                   revealed=bool(task.result.get("revealed")))
+    task_store.update_result(task, result)
+    return copy.deepcopy(result)
 
 
 def _build_completion_result(task: BrilliantTask, knowledge, engine, *, outcome: str,
@@ -1081,6 +1121,9 @@ def process_task_move(task_id: str, step_index: int, move_uci: str, *, before_fe
     task_store = store or get_brilliant_task_store()
     task, cached = task_store.claim_move(task_id, step_index, move_uci, before_fen)
     if cached is not None:
+        if cached.get("done") and cached.get("result"):
+            cached["result"] = retry_task_recording(
+                task_id, profile_store=profile_store, usage=usage, store=task_store) or cached["result"]
         return cached
     key = (step_index, move_uci.strip().lower())
     snapshot = (task.step_index, task.current_fen, copy.deepcopy(task.played), task.mistakes,
@@ -1179,7 +1222,7 @@ def process_task_move(task_id: str, step_index: int, move_uci: str, *, before_fe
         if is_last:
             if task.sacrifice_fen is None:
                 raise BrilliantFinderError("The verified line ended before its marked sacrifice was played.", 500)
-            solved = task.mistakes == 0
+            solved = True  # the learner completed the entire verified line, even after retries
             result = _build_completion_result(task, knowledge, engine, outcome="guided_solution", solved=solved)
             result = _record_guided_result(task, result, profile_store=profile_store, usage=usage,
                                            solved=solved, revealed=False)
@@ -1205,8 +1248,9 @@ def reveal_task(task_id: str, *, knowledge, profile_store, usage,
     task_store = store or get_brilliant_task_store()
     task, is_new = task_store.claim_reveal(task_id)
     if not is_new:
+        result = retry_task_recording(task_id, profile_store=profile_store, usage=usage, store=task_store)
         return {"done": True, "replayed": True, "current_fen": task.current_fen,
-                "result": copy.deepcopy(task.result or {})}
+                "result": result or copy.deepcopy(task.result or {})}
     key = task.inflight_key
     try:
         result = _build_completion_result(task, knowledge, None, outcome="revealed", revealed=True)

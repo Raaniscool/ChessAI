@@ -102,6 +102,8 @@ class DecisionTask:
     status: Literal["pending", "grading", "complete"] = "pending"
     result: dict | None = None
     answer_fingerprint: str | None = None
+    learning_payload: dict | None = None
+    learning_recorded: bool = False
 
 
 class DecisionTaskStore:
@@ -861,6 +863,11 @@ def _parse_assessment(raw: str, evidence: dict[str, str]) -> dict | None:
         if any(not item or item not in allowed for item in values):
             return None
         arrays[key] = values
+    recognized = set(arrays["recognized_fact_ids"])
+    missing = set(arrays["missing_fact_ids"])
+    misconceptions = set(arrays["misconception_fact_ids"])
+    if (recognized & missing) or (recognized & misconceptions) or (missing & misconceptions):
+        return None
     return {"assessment": assessment, "confidence": confidence, **arrays}
 
 
@@ -896,8 +903,11 @@ def _classify_explanation(judgement: dict | None) -> dict:
     reasons = {"best_move", "best_line", "proposed_line", "evaluation_loss", "verified_idea"}
 
     if assessment == "correct":
-        # A verdict label or engine category alone is not a chess explanation.
-        if any(fact in reasons for fact in recognized):
+        # A correct label cannot erase a separately identified contradiction. Keep a
+        # supported idea as partial when the explanation also contains a misconception.
+        if misconceptions:
+            final_assessment = "partial" if any(fact in reasons for fact in recognized) else "incorrect"
+        elif any(fact in reasons for fact in recognized):
             final_assessment = "correct"
         elif "engine_verdict" in recognized:
             final_assessment = "partial"
@@ -970,6 +980,8 @@ def _explanation_feedback(final: dict, evidence: dict[str, str], task: DecisionT
         text = "Explanation: Partly correct. "
         if recognized:
             text += f"You noticed: {recognized} "
+        if misconceptions:
+            text += f"One part conflicts with the evidence: {misconceptions} "
         if missing:
             text += f"To complete it, consider: {missing}"
         elif verified_point:
@@ -1043,6 +1055,7 @@ def _record_learning_evidence(task: DecisionTask, choice: str, final: dict,
             selection_target=task.selection_target,
             selection_reason=task.selection_reason,
             knowledge=None,
+            event_id=f"decision-puzzle:{task.task_id}",
         )
 
     return get_store().update("local", record)
@@ -1065,6 +1078,23 @@ def submit_decision_answer(task_id: str, choice: str, explanation: str,
     ).encode("utf-8")).hexdigest()
     task, should_grade = task_store.claim(task_id, answer_fingerprint)
     if not should_grade:
+        if not task.learning_recorded and task.learning_payload and task.result is not None:
+            payload = task.learning_payload
+            try:
+                learning = _record_learning_evidence(
+                    task, payload["choice"], payload["final"], payload["assessment_source"],
+                    payload["assessment_reason"], payload["evidence"])
+                task.learning_recorded = True
+                task.result["learning"] = learning
+                task.result["recorded"] = True
+                task.result["reasoning_recorded"] = payload["final"]["assessment"] in {
+                    "correct", "partial", "incorrect"}
+                task.result["recording_note"] = (
+                    "Your verdict and separate explanation assessment were saved in your learner profile."
+                    if task.result["reasoning_recorded"] else
+                    "Your objective verdict was saved; the explanation was not scored.")
+            except Exception:
+                log.exception("Decision Puzzle learner record retry failed")
         return task.result or {}
 
     evidence = _evidence(task)
@@ -1123,12 +1153,17 @@ def submit_decision_answer(task_id: str, choice: str, explanation: str,
     explanation_feedback = _explanation_feedback(final, evidence, task, assessment_reason)
     feedback = judgment_feedback + " " + explanation_feedback
 
+    task.learning_payload = {
+        "choice": choice, "final": final, "assessment_source": assessment_source,
+        "assessment_reason": assessment_reason, "evidence": evidence,
+    }
     recorded = False
     learning = None
     record_error = None
     try:
         learning = _record_learning_evidence(task, choice, final, assessment_source, assessment_reason, evidence)
         recorded = True
+        task.learning_recorded = True
     except Exception:  # noqa: BLE001 - return the engine verdict even if profile persistence is unavailable
         log.exception("Decision Puzzle outcome could not be saved to the learner profile")
         record_error = "The result was assessed, but the learner profile could not be updated."

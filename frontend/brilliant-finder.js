@@ -131,7 +131,7 @@ export function createBrilliantFinder({api, board, showPosition, verifiedMove, i
           ? "Recorded as solved in your puzzle progress and learner profile; this can inform later Adaptive selections."
           : "The verified line was completed after an incorrect try. It was recorded as a missed puzzle, following existing puzzle scoring."
     } else {
-      el.recording.textContent = "The line is shown, but the learner-profile write could not be confirmed."
+      el.recording.textContent = result.recording_note || "The line is complete, but progress could not be fully saved yet. Reopen this position to retry recording."
     }
   }
 

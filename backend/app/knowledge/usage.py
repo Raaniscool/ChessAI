@@ -85,7 +85,8 @@ class UsageTracker:
             self._save()
 
     def record_resolved(self, example_id: str, solved: bool, first_try: bool, hints: int = 0,
-                        seconds: float | None = None, revealed: bool = False, concept: str = "") -> None:
+                        seconds: float | None = None, revealed: bool = False, concept: str = "",
+                        event_id: str | None = None) -> bool:
         """One finished puzzle (all its moves): the per-puzzle outcome used by puzzle selection.
 
         `attempts`/`successes` above count single moves; this counts whole puzzles.
@@ -96,6 +97,11 @@ class UsageTracker:
             e = self._entry(example_id, concept)
             p = e.setdefault("puzzle", {"resolved": 0, "solved": 0, "first_try": 0, "hints": 0,
                                         "seconds_total": 0.0, "timed": 0, "last_result": None, "last_resolved": None})
+            event_ids = p.setdefault("event_ids", [])
+            if event_id and event_id in event_ids:
+                # Flush a prior in-memory mutation if its first atomic save failed.
+                self._save()
+                return False
             p["resolved"] += 1
             p["solved"] += int(bool(solved))
             p["first_try"] += int(bool(solved and first_try))
@@ -105,7 +111,10 @@ class UsageTracker:
                 p["timed"] += 1
             p["last_result"] = result
             p["last_resolved"] = now
+            if event_id:
+                p["event_ids"] = (event_ids + [event_id])[-4096:]
             self._save()
+            return True
 
     def puzzle_stats(self, example_id: str) -> dict:
         """attempts (whole puzzles), success rate, average seconds, hints, seen-before, last result."""

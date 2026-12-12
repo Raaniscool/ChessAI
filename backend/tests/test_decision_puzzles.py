@@ -506,6 +506,52 @@ def test_ambiguous_explanation_is_not_a_reasoning_miss_but_choice_is_persisted(a
     assert weakness["assessable_attempts"] == 0
 
 
+
+def test_correct_explanation_with_a_contradicted_claim_is_downgraded():
+    mixed = judgment("correct", recognized=("best_move",), misconceptions=("proposed_line",))
+    result = _classify_explanation(mixed)
+    assert result["assessment"] == "partial"
+    assert result["recognized_fact_ids"] == ["best_move"]
+    assert result["misconception_fact_ids"] == ["proposed_line"]
+
+
+def test_assessment_parser_rejects_overlapping_evidence_categories():
+    evidence = {"best_move": "Stockfish's best move is Nf3.",
+                "proposed_line": "The proposed line loses material.", "_objective_quality": "good"}
+    conflicting = judgment("correct", recognized=("best_move",), misconceptions=("best_move",))
+    assert _parse_assessment(json.dumps(conflicting), evidence) is None
+
+
+def test_failed_decision_profile_write_can_be_retried_without_duplicate_learning(api_client, monkeypatch):
+    import app.puzzles.decision as decision_module
+
+    set_engine(ScriptedEngine(Classification.GOOD, 10))
+    task = issue(api_client)
+    teacher = FixedTeacher(judgment("correct", recognized=("best_move",)))
+    monkeypatch.setattr("app.teacher.get_teacher", lambda: teacher)
+    original = decision_module._record_learning_evidence
+    calls = {"count": 0}
+
+    def fail_once(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError("simulated learner-store write failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(decision_module, "_record_learning_evidence", fail_once)
+    before = get_profile().stats["puzzles"]["attempts"]
+    explanation = "The best move wins material in the line."
+    first = answer(api_client, task, "yes", explanation).json()
+    assert first["recorded"] is False
+    assert get_profile().stats["puzzles"]["attempts"] == before
+
+    retried = answer(api_client, task, "yes", explanation).json()
+    assert retried["recorded"] is True
+    assert retried["reasoning_recorded"] is True
+    assert get_profile().stats["puzzles"]["attempts"] == before + 1
+    assert calls["count"] == 2
+
+
 def test_irrelevant_explanation_is_uncertain_not_an_incorrect_reasoning_grade(api_client, monkeypatch):
     set_engine(ScriptedEngine(Classification.GOOD, 10))
     task = issue(api_client)
